@@ -129,7 +129,9 @@ mailbox state: `post_message_a` stores `message_a.message_a` in the receiver's m
 
 ```
 inner_bhttp_request   RFC 9292 known-length request: method, "https", "payjo.in", "/<short id>", no headers,
-                      content (POST) or none; the remaining bytes up to 8104 are padding, given as part of the field
+                      content (POST) or none; the remaining bytes up to 8104 are padding, given as part of the field.
+                      In inner_targets_gateway: POST to "/.well-known/ohttp-gateway", header content-type:
+                      message/ohttp-req, 16 bytes of content
 inner_request         RFC 9458 §4.3 encapsulation of inner_bhttp_request to (inner_key_id, inner_kem_id, 0x0001, 0x0003)
                       with ikmE = inner_ikm_e. The key is the directory's PQ key (or, in inner_to_classic_config, the
                       classic key). 7 + 1088 + 8104 + 16 = 9215 bytes for the PQ key.
@@ -139,14 +141,23 @@ outer_request         RFC 9458 encapsulation to (1, 0x0016, 0x0001, 0x0003) with
 inner_bhttp_response  known-length response: status, no headers, content; zero padding to 8144
 inner_response        RFC 9458 §4.4 response on the inner context: inner_response_nonce(32) || AEAD || tag   # 8192
 outer_bhttp_response  outer_status 200: header content-type: message/ohttp-res, content = inner_response;
-                      outer_status 400: no headers, no content. Zero padding to 8272
+                      outer_status 400: header content-type: application/problem+json, content = the RFC 9458
+                      §5.3 key rejection (below). Zero padding to 8272
 outer_response        RFC 9458 §4.4 response on the outer context with outer_response_nonce              # 8320
 ```
 
 The RFC 9458 HPKE `info` of each layer is `"message/bhttp request" || 0x00 || hdr(7)`, and each response is keyed
 from `Export("message/bhttp response", 32)` of that layer's context, as RFC 9458 specifies.
 
-Cases with `outer_status` 400 (`inner_unknown_key_id`, `inner_to_classic_config`, `inner_targets_gateway`) have
-no inner response: the gateway refuses the inner request and says so only in the outer layer, at the same 8320
-bytes. `non_nested_pq` is a single RFC 9458 request (`request`, `ikm_e`) to the PQ config with no outer layer; the
+Cases with `outer_status` 400 (`inner_unknown_key_id`, `inner_to_classic_config`) have no inner response: the
+gateway cannot decapsulate the inner request (unknown key ID; a KEM other than ML-KEM-768), so it refuses it in the
+outer layer, at the same 8320 bytes, with this content (103 bytes, no trailing newline):
+
+```
+{"type":"https://iana.org/assignments/http-problem-types#ohttp-key", "title": "key identifier unknown"}
+```
+
+`inner_targets_gateway` decapsulates, so the gateway refuses it in the inner response, as RFC 9458 §5.2 requires:
+`inner_bhttp_response` has status 400, no headers and no content, inside an outer 200 like the mailbox cases.
+`non_nested_pq` is a single RFC 9458 request (`request`, `ikm_e`) to the PQ config with no outer layer; the
 gateway must reject it (`expected: reject`).
